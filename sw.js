@@ -1,6 +1,6 @@
 // Moon Path: keeps the app usable without a connection. Network first, so new versions arrive as soon as you are online.
-const CACHE = "manesti-v4";
-const SHELL = ["./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png", "apple-touch-icon.png"];
+const CACHE = "manesti-v5";
+const SHELL = ["./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-180.png"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)));
