@@ -1,4 +1,4 @@
-// Månesti: keeps the app usable without a connection. Network first, so new versions arrive as soon as you are online.
+// Moon Path: keeps the app usable without a connection. Network first, so new versions arrive as soon as you are online.
 const CACHE = "manesti-v4";
 const SHELL = ["./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png", "apple-touch-icon.png"];
 
