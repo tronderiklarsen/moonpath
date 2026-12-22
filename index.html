@@ -263,7 +263,8 @@ function refreshSky(now){
 function buildDays(now,range){
   const N=Math.abs(range), dir=Math.sign(range), step=10*60000, pts=[], laps=[]; let cur={pts:[],peak:null};
   const t0=dir>0?now:now-N*86400000, t1=dir>0?now+N*86400000:now;
-  for(let t=t0;t<=t1;t+=step){ const p=moonAt(t,place.lat,place.lon); pts.push({t,alt:p.alt,v:vecOf(p.az,p.alt)}); }
+  const ts=[t0]; for(let t=Math.floor(t0/step)*step+step;t<t1;t+=step) ts.push(t); ts.push(t1);   // on a fixed 10-minute clock grid, so laps start at the same points every minute
+  for(const t of ts){ const p=moonAt(t,place.lat,place.lon); pts.push({t,alt:p.alt,v:vecOf(p.az,p.alt)}); }
   for(let i=0;i<pts.length;i++){
     cur.pts.push(pts[i]); if(i===0||i===pts.length-1) continue;
     if(pts[i].alt>pts[i-1].alt&&pts[i].alt>=pts[i+1].alt) cur.peak=pts[i];
@@ -276,9 +277,8 @@ function buildDays(now,range){
 }
 const LAP_RGB=["243,231,189","240,214,170","232,196,166","218,182,178","198,174,200","178,172,220","158,170,228","143,180,255","143,180,255"];
 function drawDays(){
-  days.laps.forEach(lap=>{ ctx.strokeStyle="rgba("+LAP_RGB[lap.tone]+","+(seeThrough?1:0.88-lap.tone*0.05)+")"; polyline(lap.pts.map(q=>q.v)); });
-  ctx.setLineDash([2,6]); ctx.lineWidth=1.2; ctx.strokeStyle="rgba(255,255,255,.4)"; polyline([sky.mv].concat(days.same.map(q=>q.v)));
-  ctx.setLineDash([]);
+  days.laps.forEach(lap=>{ ctx.strokeStyle="rgba("+LAP_RGB[lap.tone]+","+(seeThrough?1:0.88-lap.tone*0.05)+")"; dashed(lap.pts.map(q=>q.v),7,8); });
+  ctx.lineWidth=1.2; ctx.strokeStyle="rgba(255,255,255,.4)"; dashed([sky.mv].concat(days.same.map(q=>q.v)),2,6);
   days.laps.forEach(lap=>{ if(!lap.peak) return; const p=project(lap.peak.v); if(!p||p[0]<-60||p[0]>W+60||p[1]<-20||p[1]>H+20) return;
     const d=new Date(lap.peak.t), c="rgb("+LAP_RGB[lap.tone]+")";
     ctx.fillStyle=c; ctx.beginPath(); ctx.arc(p[0],p[1],3,0,7); ctx.fill();
@@ -345,6 +345,25 @@ function polyline(vs){ // dashed-friendly: one path, broken where points fall be
   for(const v of vs){const p=project(v); if(!p){pen=false;continue} if(pen) ctx.lineTo(p[0],p[1]); else ctx.moveTo(p[0],p[1]); pen=true}
   ctx.stroke();
 }
+// Dashes laid out along the sky, not along the screen, so they stay put while the view moves.
+// (Canvas dashes count from where the path starts, often far off screen, so the smallest turn of the phone made them race along the line.)
+// on/off are pixels at the middle of the screen. In this projection a great circle is a straight line, so each dash is one straight stroke.
+function dashed(vs,on,off){
+  const a=on/F, per=(on+off)/F; let s=0;
+  ctx.beginPath();
+  for(let i=1;i<vs.length;i++){
+    const p=vs[i-1], q=vs[i], len=Math.acos(Math.max(-1,Math.min(1,dot(p,q))));
+    if(!(len>0)) continue;
+    const at=f=>project([p[0]+(q[0]-p[0])*f,p[1]+(q[1]-p[1])*f,p[2]+(q[2]-p[2])*f]);
+    for(let x=0;x<len;){
+      const ph=(s+x)%per;
+      if(ph<a){ const end=Math.min(len,x+a-ph), u=at(x/len), w=at(end/len); if(u&&w){ ctx.moveTo(u[0],u[1]); ctx.lineTo(w[0],w[1]); } x=end; }
+      else x=Math.min(len,x+per-ph);
+    }
+    s+=len;
+  }
+  ctx.stroke();
+}
 function label(text,x,y,color,font,align){
   ctx.font=font||'500 11px "Figtree",sans-serif'; ctx.textAlign=align||"left"; ctx.textBaseline="middle";
   ctx.lineWidth=3; ctx.strokeStyle="rgba(4,6,10,.75)"; ctx.strokeText(text,x,y); ctx.fillStyle=color; ctx.fillText(text,x,y);
@@ -385,13 +404,13 @@ function draw(now){
   // the moon's path: faint behind it, brighter ahead
   const past=track.filter(s=>s.t<=now).map(s=>s.v), future=track.filter(s=>s.t>now).map(s=>s.v);
   past.push(sky.mv); future.unshift(sky.mv);
-  ctx.lineWidth=2; ctx.lineCap="round"; ctx.setLineDash([7,8]);
-  if(seeThrough){ ctx.lineWidth=4; ctx.strokeStyle="rgba(0,0,0,.35)"; polyline(past); polyline(future); ctx.lineWidth=2; }  // dark edge so the line reads on a bright sky
+  const pastOut=past.slice().reverse();     // both halves dashed outward from the moon, so the pattern holds still
+  ctx.lineWidth=2; ctx.lineCap="round"; ctx.setLineDash([]);
+  if(seeThrough){ ctx.lineWidth=4; ctx.strokeStyle="rgba(0,0,0,.35)"; dashed(pastOut,7,8); dashed(future,7,8); ctx.lineWidth=2; }  // dark edge so the line reads on a bright sky
   if(showDays&&days) drawDays();            // the laps take the place of the side they cover
-  ctx.lineWidth=2; ctx.setLineDash([7,8]);
-  if(!(showDays&&days&&dayRange<0)){ ctx.strokeStyle="rgba(243,231,189,"+(seeThrough?.6:.34)+")"; polyline(past); }
-  if(!(showDays&&days&&dayRange>0)){ ctx.strokeStyle="rgba(243,231,189,"+(seeThrough?1:.82)+")"; polyline(future); }
-  ctx.setLineDash([]);
+  ctx.lineWidth=2;
+  if(!(showDays&&days&&dayRange<0)){ ctx.strokeStyle="rgba(243,231,189,"+(seeThrough?.6:.34)+")"; dashed(pastOut,7,8); }
+  if(!(showDays&&days&&dayRange>0)){ ctx.strokeStyle="rgba(243,231,189,"+(seeThrough?1:.82)+")"; dashed(future,7,8); }
   for(const h of track.hours){
     const p=project(h.v); if(!p||p[0]<-40||p[0]>W+40||p[1]<-20||p[1]>H+20) continue;
     const a=h.t<now?0.5:0.95;
