@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Månesti</title>
+<meta name="claude:search" content="Månesti is a moon path viewer. Point your phone at the sky, or drag to look around, and a dashed line shows where the moon has been and where it is heading over the next hours, with hour marks, rise and set times, phase, bright stars and the Milky Way on a dark sky. An optional see-through mode puts the phone camera behind the lines. Dark planetarium look in the style of Stellarium, a small sky map or moon tracker.">
+<meta name="theme-color" content="#05070d">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Månesti">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: one full-screen sky canvas; object info top-left, status bar along the bottom, like a planetarium. Single dark theme by choice. */
+:root{
+  color-scheme:dark;
+  --night:#05070d;          /* sky at zenith, night */
+  --ink:#ececec;            /* main text: neutral white */
+  --ink-dim:#9c9c9c;        /* secondary text: neutral grey */
+  --bar:rgba(22,22,22,.86); /* status bar and panels: meteorite black */
+  --line:rgba(255,255,255,.16);
+  --panel:#171717;          /* dialogs */
+  --well:#0b0b0b;           /* input fields */
+  --cardinal:#d5493c;       /* compass points */
+  --moon:#f3e7bd;           /* moon, path, accent */
+  --font:"Figtree",system-ui,-apple-system,"Segoe UI",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--night);color:var(--ink);font:14px/1.4 var(--font);overflow:hidden;-webkit-user-select:none;user-select:none}
+button,select,input{font:inherit;color:inherit}
+:focus-visible{outline:2px solid #fff;outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#cam{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#000}
+#cam[hidden]{display:none}
+#sky{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+#sky:active{cursor:grabbing}
+</style>
+<video id="cam" playsinline muted hidden></video>
+<canvas id="sky" aria-label="Himmelen med månen og månens bane"></canvas>
+
+<style>
+#info{position:fixed;top:12px;left:16px;max-width:min(300px,calc(100% - 110px));pointer-events:none;text-shadow:0 1px 3px rgba(0,0,0,.9);font-variant-numeric:tabular-nums}
+#info h1{margin:0 0 2px;font-size:20px;font-weight:700;color:#fff;letter-spacing:.01em}
+#info p{margin:0;font-size:13px;color:var(--ink)}
+#info .dim{color:var(--ink-dim)}
+#legend{margin-top:8px;display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--ink-dim)}
+#legend span{display:flex;align-items:center;gap:8px}
+#legend i{width:34px;height:0;border-top:2px dashed var(--moon);display:inline-block}
+#legend .past i{opacity:.4}
+#legend span[hidden]{display:none}
+#lg-days i{border-top-color:#9eaae4}
+#lg-same b{width:9px;height:9px;border:1.5px solid #fff;border-radius:50%;margin:0 12px 0 13px;opacity:.8}
+</style>
+<section id="info" aria-live="off">
+  <h1>Månen</h1>
+  <p id="i-phase"></p>
+  <p id="i-pos"></p>
+  <p id="i-events" class="dim"></p>
+  <div id="legend">
+    <span class="past"><i></i>der den har vært</span>
+    <span><i></i>dit den er på vei</span>
+    <span id="lg-days" hidden><i></i>én runde per dag</span>
+    <span id="lg-same" hidden><b></b>samme klokkeslett som nå, dag for dag</span>
+  </div>
+</section>
+
+<style>
+#top{position:fixed;top:10px;right:12px;display:flex;gap:8px;align-items:center;--claude-height:34px;--claude-radius:17px;--claude-background:rgba(22,22,22,.86);--claude-color:#ececec}
+</style>
+<div id="top"><claude-share></claude-share></div>
+
+<style>
+#dock{position:fixed;left:0;right:0;bottom:0;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
+#dock>*{pointer-events:auto}
+#hint{margin:0;padding:0 16px;font-size:12px;color:var(--ink-dim);text-align:center;text-shadow:0 1px 3px #000;pointer-events:none;max-width:420px;text-wrap:balance}
+#span{width:min(360px,calc(100% - 32px));padding:8px 14px 6px;border-radius:14px;background:rgba(22,22,22,.8);border:1px solid var(--line);backdrop-filter:blur(6px);font-size:12.5px}
+#span label{display:block;text-align:center;color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+#range{width:100%;margin:6px 0 2px;accent-color:#d6d6d6;touch-action:pan-y}
+#range-ends{display:flex;justify-content:space-between;color:var(--ink-dim);font-size:11px}
+#modes{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;padding:0 16px}
+#follow,#through{border:1px solid rgba(255,255,255,.34);background:rgba(34,34,34,.78);color:var(--ink);padding:10px 16px;border-radius:22px;font-weight:600;font-size:14px;cursor:pointer;backdrop-filter:blur(6px)}
+#follow:hover,#through:hover{background:rgba(58,58,58,.85)}
+#follow[aria-pressed="true"],#through[aria-pressed="true"]{background:#e4e4e4;color:#111;border-color:#e4e4e4}
+#follow[hidden],#through[hidden]{display:none}
+#bar{width:100%;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:2px 14px;padding:8px 16px;background:linear-gradient(to bottom,rgba(40,40,40,.9),rgba(14,14,14,.95));border-top:1px solid var(--line);font-size:12.5px;font-variant-numeric:tabular-nums}
+#brand{font-weight:700;letter-spacing:.16em;text-transform:uppercase;font-size:11.5px;color:#fff}
+#place{background:none;border:0;padding:4px 0;color:var(--ink);cursor:pointer;text-decoration:underline dotted var(--ink-dim);text-underline-offset:3px}
+#clock{color:var(--ink-dim)}
+</style>
+<div id="dock">
+  <p id="hint">Dra for å se deg rundt</p>
+  <div id="span">
+    <label for="range" id="range-text">Bare i dag</label>
+    <input id="range" type="range" min="-14" max="14" step="1" value="0" aria-describedby="range-ends">
+    <div id="range-ends"><span>14 dager tilbake</span><span>i dag</span><span>14 dager fram</span></div>
+  </div>
+  <div id="modes">
+    <button id="follow" type="button" aria-pressed="false">Følg mobilen</button>
+    <button id="through" type="button" aria-pressed="false">Se gjennom</button>
+  </div>
+  <div id="bar">
+    <span id="brand">Månesti</span>
+    <button id="place" type="button" title="Endre sted"></button>
+    <span id="clock"></span>
+  </div>
+</div>
+
+<style>
+dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:18px;width:min(340px,calc(100% - 32px))}
+dialog::backdrop{background:rgba(0,0,0,.6)}
+dialog h2{margin:0 0 4px;font-size:16px}
+dialog p{margin:0 0 12px;font-size:12.5px;color:var(--ink-dim)}
+dialog label{display:block;font-size:12px;color:var(--ink-dim);margin:10px 0 4px}
+dialog select,dialog input{width:100%;background:var(--well);border:1px solid var(--line);border-radius:8px;padding:9px 10px}
+.row{display:flex;gap:10px}.row>div{flex:1;min-width:0}
+.actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.actions button{border:1px solid var(--line);background:none;border-radius:8px;padding:8px 14px;cursor:pointer}
+.actions .ok{background:#e4e4e4;color:#111;border-color:#e4e4e4;font-weight:600}
+#loc-gps{width:100%;border:1px solid rgba(255,255,255,.34);background:#262626;color:var(--ink);border-radius:8px;padding:10px;font-weight:600;cursor:pointer}
+#loc-gps[hidden]{display:none}
+#loc-err{color:#f0a08a;min-height:1.2em;margin:8px 0 0}
+</style>
+<dialog id="loc">
+  <form id="loc-form" method="dialog">
+    <h2>Hvor er du?</h2>
+    <p>Månens bane avhenger av hvor du er. Velg et sted eller skriv inn koordinater.</p>
+    <button type="button" id="loc-gps">Bruk min posisjon</button>
+    <label for="loc-city">Sted</label>
+    <select id="loc-city"></select>
+    <div class="row">
+      <div><label for="loc-lat">Breddegrad (nord +)</label><input id="loc-lat" inputmode="decimal" autocomplete="off"></div>
+      <div><label for="loc-lon">Lengdegrad (øst +)</label><input id="loc-lon" inputmode="decimal" autocomplete="off"></div>
+    </div>
+    <p id="loc-err" role="alert"></p>
+    <div class="actions">
+      <button type="button" id="loc-cancel">Avbryt</button>
+      <button type="submit" class="ok">Bruk dette stedet</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+"use strict";
+//<astro>  Pure sky maths. Angles in degrees unless noted. Moon: truncated Meeus ch. 47 (about 0.02 deg).
+const D2R=Math.PI/180, R2D=180/Math.PI;
+const norm360=x=>((x%360)+360)%360;
+const sind=x=>Math.sin(x*D2R), cosd=x=>Math.cos(x*D2R);
+const julian=ms=>ms/86400000+2440587.5;
+
+// [D, M, M', F, longitude coef (1e-6 deg), distance coef (1e-3 km)]
+const MOON_LR=[[0,0,1,0,6288774,-20905355],[2,0,-1,0,1274027,-3699111],[2,0,0,0,658314,-2955968],[0,0,2,0,213618,-569925],[0,1,0,0,-185116,48888],[0,0,0,2,-114332,-3149],[2,0,-2,0,58793,246158],[2,-1,-1,0,57066,-152138],[2,0,1,0,53322,-170733],[2,-1,0,0,45758,-204586],[0,1,-1,0,-40923,-129620],[1,0,0,0,-34720,108743],[0,1,1,0,-30383,104755],[2,0,0,-2,15327,10321],[0,0,1,2,-12528,0],[0,0,1,-2,10980,79661],[4,0,-1,0,10675,-34782],[0,0,3,0,10034,-23210],[4,0,-2,0,8548,-21636],[2,1,-1,0,-7888,24208],[2,1,0,0,-6766,30824],[1,0,-1,0,-5163,-8379],[1,1,0,0,4987,-16675],[2,-1,1,0,4036,-12831],[2,0,2,0,3994,-10445],[4,0,0,0,3861,-11650],[2,0,-3,0,3665,14403]];
+// [D, M, M', F, latitude coef (1e-6 deg)]
+const MOON_B=[[0,0,0,1,5128122],[0,0,1,1,280602],[0,0,1,-1,277693],[2,0,0,-1,173237],[2,0,-1,1,55413],[2,0,-1,-1,46271],[2,0,0,1,32573],[0,0,2,1,17198],[2,0,1,-1,9266],[0,0,2,-1,8822],[2,-1,0,-1,8216],[2,0,-2,-1,4324],[2,0,1,1,4200],[2,1,0,-1,-3359],[2,-1,-1,1,2463],[2,-1,0,1,2211],[2,-1,-1,-1,2065],[0,1,-1,-1,-1870],[4,0,-1,-1,1828],[0,1,0,1,-1794],[0,0,0,3,-1749],[0,1,-1,1,-1565],[1,0,0,1,-1491],[0,1,1,1,-1475],[0,1,1,-1,-1410],[0,1,0,-1,-1344],[1,0,0,-1,-1335],[0,0,3,1,1107]];
+
+function moonEcliptic(ms){
+  const T=(julian(ms)-2451545)/36525;
+  const Lp=218.3164477+481267.88123421*T, D=297.8501921+445267.1114034*T, M=357.5291092+35999.0502909*T,
+        Mp=134.9633964+477198.8675055*T, F=93.272095+483202.0175233*T, E=1-0.002516*T;
+  let sl=0, sr=0, sb=0;
+  for(const [d,m,mp,f,l,r] of MOON_LR){ const a=(d*D+m*M+mp*Mp+f*F)*D2R, e=m?E:1; sl+=l*e*Math.sin(a); sr+=r*e*Math.cos(a); }
+  for(const [d,m,mp,f,b] of MOON_B){ sb+=b*(m?E:1)*Math.sin((d*D+m*M+mp*Mp+f*F)*D2R); }
+  return {lon:norm360(Lp+sl/1e6), lat:sb/1e6, dist:385000.56+sr/1000};
+}
+function sunEcliptic(ms){
+  const n=julian(ms)-2451545, L=280.46+0.9856474*n, g=357.528+0.9856003*n;
+  return {lon:norm360(L+1.915*sind(g)+0.02*sind(2*g)), lat:0};
+}
+// Ecliptic position -> azimuth (from north, through east) and altitude for an observer.
+function toHorizontal(ms, ecl, lat, lon){
+  const d=julian(ms)-2451545, eps=23.4393-3.56e-7*d;
+  const ra=Math.atan2(sind(ecl.lon)*cosd(eps)-Math.tan(ecl.lat*D2R)*sind(eps), cosd(ecl.lon))*R2D;
+  const dec=Math.asin(sind(ecl.lat)*cosd(eps)+cosd(ecl.lat)*sind(eps)*sind(ecl.lon))*R2D;
+  return eqToHorizontal(ms, ra, dec, lat, lon);
+}
+function eqToHorizontal(ms, ra, dec, lat, lon){
+  const d=julian(ms)-2451545, H=280.46061837+360.98564736629*d+lon-ra;
+  const e=-cosd(dec)*sind(H), n=sind(dec)*cosd(lat)-cosd(dec)*cosd(H)*sind(lat), u=sind(lat)*sind(dec)+cosd(lat)*cosd(dec)*cosd(H);
+  return {az:norm360(Math.atan2(e,n)*R2D), alt:Math.asin(Math.max(-1,Math.min(1,u)))*R2D};
+}
+function moonAt(ms, lat, lon){
+  const ecl=moonEcliptic(ms), h=toHorizontal(ms, ecl, lat, lon);
+  h.alt-=Math.asin(6378.14/ecl.dist*cosd(h.alt))*R2D;   // parallax: the moon is close enough to matter
+  h.eclLon=ecl.lon; h.dist=ecl.dist; return h;
+}
+function sunAt(ms, lat, lon){ const ecl=sunEcliptic(ms), h=toHorizontal(ms, ecl, lat, lon); h.eclLon=ecl.lon; return h; }
+function moonPhase(ms){
+  const m=moonEcliptic(ms), s=sunEcliptic(ms), age=norm360(m.lon-s.lon);
+  const cosElong=cosd(m.lat)*cosd(age), lit=(1-cosElong)/2;
+  const name=age<8||age>352?"Nymåne":age<82?"Voksende månesigd":age<98?"Første kvarter":age<172?"Voksende måne":age<188?"Fullmåne":age<262?"Minkende måne":age<278?"Siste kvarter":"Minkende månesigd";
+  return {age, lit, name};
+}
+// Rise and set times between two instants. -0.83 deg allows for refraction and the moon's half width.
+function moonEvents(from, to, lat, lon){
+  const out=[], step=5*60000, H0=-0.83; let pa=moonAt(from,lat,lon);
+  for(let t=from+step;t<=to;t+=step){
+    const a=moonAt(t,lat,lon);
+    if((pa.alt-H0)*(a.alt-H0)<0){ const k=(H0-pa.alt)/(a.alt-pa.alt); out.push({t:t-step+k*step, rise:a.alt>pa.alt, az:pa.az+k*(((a.az-pa.az+540)%360)-180)}); }
+    pa=a;
+  }
+  return out;
+}
+//</astro>
+
+// Bright stars for orientation: [name, right ascension (hours), declination (deg), magnitude]
+const STARS=[["Sirius",6.752,-16.72,-1.46],["Arcturus",14.261,19.18,-0.05],["Vega",18.616,38.78,0.03],["Capella",5.278,46,0.08],["Rigel",5.242,-8.2,0.13],["Procyon",7.655,5.22,0.34],["Betelgeuse",5.919,7.41,0.5],["Altair",19.846,8.87,0.77],["Aldebaran",4.599,16.51,0.85],["Spica",13.42,-11.16,0.97],["Antares",16.49,-26.43,1.06],["Pollux",7.755,28.03,1.14],["Fomalhaut",22.961,-29.62,1.16],["Deneb",20.69,45.28,1.25],["Regulus",10.14,11.97,1.36],["Castor",7.577,31.89,1.58],["Bellatrix",5.419,6.35,1.64],["Elnath",5.438,28.61,1.65],["Alnilam",5.604,-1.2,1.69],["Alnitak",5.679,-1.94,1.74],["Mintaka",5.533,-0.3,2.25],["Saiph",5.796,-9.67,2.07],["Polaris",2.53,89.26,1.98],["Dubhe",11.062,61.75,1.79],["Merak",11.031,56.38,2.37],["Phecda",11.897,53.69,2.44],["Megrez",12.257,57.03,3.31],["Alioth",12.9,55.96,1.77],["Mizar",13.399,54.93,2.23],["Alkaid",13.792,49.31,1.86],["Kochab",14.845,74.16,2.08],["Schedar",0.675,56.54,2.24],["Caph",0.153,59.15,2.27],["Navi",0.945,60.72,2.47],["Ruchbah",1.43,60.24,2.68],["Segin",1.907,63.67,3.37],["Alpheratz",0.14,29.09,2.06],["Mirfak",3.405,49.86,1.79],["Algol",3.136,40.96,2.12],["Hamal",2.12,23.46,2],["Denebola",11.818,14.57,2.14],["Alphard",9.46,-8.66,1.98],["Rasalhague",17.582,12.56,2.07],["Albireo",19.512,27.96,3.05],["Sadr",20.37,40.26,2.23],["Alhena",6.629,16.4,1.92],["Menkalinan",5.992,44.95,1.9]];
+const PLACES=[["Oslo",59.91,10.75],["Bergen",60.39,5.32],["Trondheim",63.43,10.4],["Stavanger",58.97,5.73],["Kristiansand",58.15,8],["Tromsø",69.65,18.96],["Bodø",67.28,14.4],["Ålesund",62.47,6.15],["Hamar",60.79,11.07],["Lillehammer",61.12,10.47],["Stockholm",59.33,18.07],["København",55.68,12.57]];
+
+// ---------- state ----------
+const $=id=>document.getElementById(id);
+const store={get(k){try{return JSON.parse(localStorage.getItem(k))}catch{return null}}, set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
+const firstVisit=!store.get("manesti.place");
+let place=store.get("manesti.place")||{name:"Oslo",lat:59.91,lon:10.75};
+// Inside Claude the page is framed and has no GPS or offline install; on its own site (GitHub Pages) it has both.
+const inClaude=(()=>{ try{ return !!window.claude||window.top!==window.self }catch{ return true } })();
+let FOV=85, seeThrough=false;                         // degrees across the long side of the screen
+const view={az:180,alt:25};           // manual look direction
+const cam={r:[1,0,0],u:[0,0,1],f:[0,1,0]};
+let W=0,H=0,cx=0,cy=0,F=1;
+let sky=null, skyStamp=0, pathStamp=0, track=[], events=[];
+let dayRange=0, showDays=false, days=null;   // slider: how many days ahead (+) or back (-) to draw, one lap per day
+const sensor={on:false,got:false,target:null,userOff:0,iosOff:null,absolute:false,hasAbsEvent:false};
+
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const vecOf=(az,alt)=>{const c=cosd(alt);return [sind(az)*c,cosd(az)*c,sind(alt)]};
+const hhmm=ms=>{const d=new Date(ms);return String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0")};
+// " i går" / " i morgen" when a time belongs to another calendar day than today
+const dayTag=(ms,now)=>{const a=new Date(ms),b=new Date(now);a.setHours(0,0,0,0);b.setHours(0,0,0,0);const d=Math.round((a-b)/86400000);return d<0?" i går":d>0?" i morgen":""};
+const windName=az=>["N","NØ","Ø","SØ","S","SV","V","NV"][Math.round(az/45)%8];
+
+// ---------- sky data ----------
+function refreshSky(now){
+  if(now-skyStamp>1000||!sky){
+    skyStamp=now;
+    const m=moonAt(now,place.lat,place.lon), s=sunAt(now,place.lat,place.lon);
+    sky={moon:m,sun:s,phase:moonPhase(now),mv:vecOf(m.az,m.alt),sv:vecOf(s.az,s.alt),
+         stars:STARS.map(([name,ra,dec,mag])=>{const h=eqToHorizontal(now,ra*15,dec,place.lat,place.lon);return {name,mag,v:vecOf(h.az,h.alt)}})};
+    deepSkyToHorizon(now);
+    writeInfo(now);
+  }
+  if(now-pathStamp>60000||!track.length){
+    pathStamp=now; track=[];
+    for(let t=now-12*3600000;t<=now+12*3600000;t+=10*60000){const p=moonAt(t,place.lat,place.lon);track.push({t,v:vecOf(p.az,p.alt)})}
+    const hours=[]; const first=Math.ceil((now-12*3600000)/3600000)*3600000;
+    for(let t=first;t<=now+12*3600000;t+=3600000){ if(Math.abs(t-now)<20*60000) continue; const p=moonAt(t,place.lat,place.lon);hours.push({t,v:vecOf(p.az,p.alt)}) }
+    track.hours=hours;
+    events=moonEvents(now-12*3600000,now+25*3600000,place.lat,place.lon);
+    days=showDays?buildDays(now,dayRange):null;
+    writeInfo(now);
+  }
+}
+// The chosen span of days, cut into laps at each lowest point, so every lap holds one trip across the sky.
+function buildDays(now,range){
+  const N=Math.abs(range), dir=Math.sign(range), step=10*60000, pts=[], laps=[]; let cur={pts:[],peak:null};
+  const t0=dir>0?now:now-N*86400000, t1=dir>0?now+N*86400000:now;
+  for(let t=t0;t<=t1;t+=step){ const p=moonAt(t,place.lat,place.lon); pts.push({t,alt:p.alt,v:vecOf(p.az,p.alt)}); }
+  for(let i=0;i<pts.length;i++){
+    cur.pts.push(pts[i]); if(i===0||i===pts.length-1) continue;
+    if(pts[i].alt>pts[i-1].alt&&pts[i].alt>=pts[i+1].alt) cur.peak=pts[i];
+    if(pts[i].alt<pts[i-1].alt&&pts[i].alt<=pts[i+1].alt){ laps.push(cur); cur={pts:[pts[i]],peak:null}; }
+  }
+  if(cur.pts.length>1) laps.push(cur);
+  for(const lap of laps) lap.tone=Math.min(8,Math.round(Math.abs(lap.pts[lap.pts.length>>1].t-now)/86400000*0.6));   // colour by distance in time
+  const same=[]; for(let k=1;k<=N;k++){ const t=now+dir*k*86400000, p=moonAt(t,place.lat,place.lon); same.push({t,v:vecOf(p.az,p.alt)}); }
+  return {laps,same};
+}
+const LAP_RGB=["243,231,189","240,214,170","232,196,166","218,182,178","198,174,200","178,172,220","158,170,228","143,180,255","143,180,255"];
+function drawDays(){
+  days.laps.forEach(lap=>{ ctx.strokeStyle="rgba("+LAP_RGB[lap.tone]+","+(seeThrough?1:0.88-lap.tone*0.05)+")"; polyline(lap.pts.map(q=>q.v)); });
+  ctx.setLineDash([2,6]); ctx.lineWidth=1.2; ctx.strokeStyle="rgba(255,255,255,.4)"; polyline([sky.mv].concat(days.same.map(q=>q.v)));
+  ctx.setLineDash([]);
+  days.laps.forEach(lap=>{ if(!lap.peak) return; const p=project(lap.peak.v); if(!p||p[0]<-60||p[0]>W+60||p[1]<-20||p[1]>H+20) return;
+    const d=new Date(lap.peak.t), c="rgb("+LAP_RGB[lap.tone]+")";
+    ctx.fillStyle=c; ctx.beginPath(); ctx.arc(p[0],p[1],3,0,7); ctx.fill();
+    label(d.toLocaleDateString("nb-NO",{weekday:"short",day:"numeric"})+" · høyest "+hhmm(lap.peak.t)+" · "+Math.round(lap.peak.alt)+"°",p[0],p[1]-12,c,'600 11px "Figtree",sans-serif',"center"); });
+  for(const q of days.same){ const p=project(q.v); if(!p||p[0]<-30||p[0]>W+30||p[1]<-20||p[1]>H+20) continue;
+    ctx.strokeStyle="rgba(255,255,255,.85)"; ctx.lineWidth=1.5; ctx.beginPath(); ctx.arc(p[0],p[1],4.5,0,7); ctx.stroke();
+    label(new Date(q.t).toLocaleDateString("nb-NO",{weekday:"short"}),p[0],p[1]+15,"rgba(255,255,255,.85)",null,"center"); }
+  ctx.lineWidth=2;
+}
+function writeInfo(now){
+  if(!sky) return;
+  const m=sky.moon, p=sky.phase;
+  $("i-phase").textContent=p.name+", "+Math.round(p.lit*100)+" % opplyst";
+  $("i-pos").textContent=(m.alt>-0.83?"":"Under horisonten · ")+"Asimut "+Math.round(m.az)+"° "+windName(m.az)+" · Høyde "+(m.alt>=0?"+":"−")+Math.abs(m.alt).toFixed(1).replace(".",",")+"°";
+  const next=events.filter(e=>e.t>now).slice(0,2).map(e=>(e.rise?"Står opp ":"Går ned ")+hhmm(e.t)+dayTag(e.t,now)+" i "+windName(e.az));
+  $("i-events").textContent=next.length?next.join(" · "):(m.alt>0?"Er oppe hele det neste døgnet":"Er nede hele det neste døgnet");
+  $("place").textContent=place.name+" "+Math.abs(place.lat).toFixed(2).replace(".",",")+"°"+(place.lat>=0?"N":"S")+" "+Math.abs(place.lon).toFixed(2).replace(".",",")+"°"+(place.lon>=0?"Ø":"V");
+  const d=new Date(now);
+  $("clock").textContent=d.toLocaleDateString("nb-NO",{day:"numeric",month:"short"})+" "+hhmm(now)+":"+String(d.getSeconds()).padStart(2,"0");
+}
+
+// ---------- camera ----------
+function manualBasis(){
+  const a=view.az*D2R,h=view.alt*D2R;
+  return {f:[Math.sin(a)*Math.cos(h),Math.cos(a)*Math.cos(h),Math.sin(h)], r:[Math.cos(a),-Math.sin(a),0], u:[-Math.sin(a)*Math.sin(h),-Math.cos(a)*Math.sin(h),Math.cos(h)]};
+}
+// W3C device orientation angles -> screen right, screen up and back-camera direction in east/north/up.
+function sensorBasis(alpha,beta,gamma,screenAngle){
+  const a=alpha*D2R,b=beta*D2R,g=gamma*D2R,cA=Math.cos(a),sA=Math.sin(a),cB=Math.cos(b),sB=Math.sin(b),cG=Math.cos(g),sG=Math.sin(g);
+  const X=[cA*cG-sA*sB*sG, cG*sA+cA*sB*sG, -cB*sG], Y=[-cB*sA, cA*cB, sB], Z=[cG*sA*sB+cA*sG, sA*sG-cA*cG*sB, cB*cG];
+  const c=cosd(screenAngle), s=sind(screenAngle);
+  return {r:[c*X[0]-s*Y[0],c*X[1]-s*Y[1],c*X[2]-s*Y[2]], u:[s*X[0]+c*Y[0],s*X[1]+c*Y[1],s*X[2]+c*Y[2]], f:[-Z[0],-Z[1],-Z[2]]};
+}
+function unit(v){const l=Math.hypot(v[0],v[1],v[2])||1;return [v[0]/l,v[1]/l,v[2]/l]}
+function cross(a,b){return [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
+function updateCamera(){
+  if(sensor.on&&sensor.target){
+    const k=0.22, t=sensor.target, mix=(p,q)=>[p[0]+(q[0]-p[0])*k,p[1]+(q[1]-p[1])*k,p[2]+(q[2]-p[2])*k];
+    cam.f=unit(mix(cam.f,t.f)); const r=mix(cam.r,t.r);
+    cam.u=unit(cross(r,cam.f)); cam.r=unit(cross(cam.f,cam.u));
+  }else Object.assign(cam,manualBasis());
+}
+function project(v){
+  const z=dot(v,cam.f); if(z<0.08) return null;
+  return [cx+F*dot(v,cam.r)/z, cy-F*dot(v,cam.u)/z];
+}
+
+// ---------- drawing ----------
+const canvas=$("sky"), ctx=canvas.getContext("2d");
+function resize(){
+  const dpr=Math.min(window.devicePixelRatio||1,2.5); W=canvas.clientWidth; H=canvas.clientHeight;
+  canvas.width=Math.round(W*dpr); canvas.height=Math.round(H*dpr); ctx.setTransform(dpr,0,0,dpr,0,0);
+  cx=W/2; cy=H/2; F=(Math.max(W,H)/2)/Math.tan(FOV/2*D2R);
+}
+const lerp=(a,b,t)=>a+(b-a)*t;
+function mixRGB(stops,x){ // stops: [[x,[r,g,b]],...]
+  if(x<=stops[0][0]) return stops[0][1];
+  for(let i=1;i<stops.length;i++) if(x<=stops[i][0]){const t=(x-stops[i-1][0])/(stops[i][0]-stops[i-1][0]);return stops[i-1][1].map((c,j)=>Math.round(lerp(c,stops[i][1][j],t)))}
+  return stops[stops.length-1][1];
+}
+const rgb=c=>"rgb("+c.join(",")+")";
+function polyline(vs){ // dashed-friendly: one path, broken where points fall behind the viewer
+  ctx.beginPath(); let pen=false;
+  for(const v of vs){const p=project(v); if(!p){pen=false;continue} if(pen) ctx.lineTo(p[0],p[1]); else ctx.moveTo(p[0],p[1]); pen=true}
+  ctx.stroke();
+}
+function label(text,x,y,color,font,align){
+  ctx.font=font||'500 11px "Figtree",sans-serif'; ctx.textAlign=align||"left"; ctx.textBaseline="middle";
+  ctx.lineWidth=3; ctx.strokeStyle="rgba(4,6,10,.75)"; ctx.strokeText(text,x,y); ctx.fillStyle=color; ctx.fillText(text,x,y);
+}
+
+function draw(now){
+  const zen=[2,3,8], hor=[9,15,28];   // always dark space, like a planetarium with the atmosphere switched off
+  // The horizon is a straight line in this projection. n is "world up" seen from the camera.
+  const n=[cam.r[2],cam.u[2],cam.f[2]], len2=n[0]*n[0]+n[1]*n[1], len=Math.sqrt(len2), big=4*Math.max(W,H);
+  let hz=null;
+  if(len2>1e-6){ const k=-n[2]*F/len2, p0=[k*n[0],k*n[1]]; if(Math.hypot(p0[0],p0[1])<8*big) hz={p0,g:[-n[0]/len,-n[1]/len],t:[n[1]/len,-n[0]/len]}; }
+  // sky
+  if(seeThrough) ctx.clearRect(0,0,W,H);   // the camera picture shows through
+  else{
+    if(hz){ const a=hz.p0,g=hz.g,gr=ctx.createLinearGradient(cx+a[0],cy-a[1],cx+a[0]-g[0]*F*1.25,cy-(a[1]-g[1]*F*1.25)); gr.addColorStop(0,rgb(hor)); gr.addColorStop(1,rgb(zen)); ctx.fillStyle=gr; }
+    else ctx.fillStyle=rgb(n[2]>0?zen:hor);
+    ctx.fillRect(0,0,W,H);
+  }
+
+  if(!seeThrough) drawDeepSky();
+
+  // altitude and azimuth grid
+  ctx.setLineDash([]); ctx.lineWidth=1; ctx.strokeStyle=seeThrough?"rgba(170,200,240,.3)":"rgba(110,150,205,.16)";
+  for(const alt of [30,60]){const vs=[];for(let az=0;az<=360;az+=5)vs.push(vecOf(az,alt));polyline(vs)}
+  for(let az=0;az<360;az+=30) polyline([vecOf(az,0),vecOf(az,45),vecOf(az,86)]);
+  for(const alt of [30,60]){const p=project(vecOf(Math.round((sensor.on?Math.atan2(cam.f[0],cam.f[1])*R2D:view.az)/30)*30+15,alt)); if(p) label(alt+"°",p[0],p[1]-8,"rgba(170,170,170,.6)",'10px "Figtree",sans-serif',"center")}
+
+  // stars fade out with daylight
+  const starVis=1;
+  if(starVis>0) for(const s of sky.stars){
+    const p=project(s.v); if(!p||p[0]<-20||p[0]>W+20||p[1]<-20||p[1]>H+20) continue;
+    const r=Math.max(0.8,2.9-0.62*s.mag);
+    ctx.fillStyle="rgba(232,238,255,"+(starVis*Math.min(1,1.15-0.2*s.mag)).toFixed(2)+")";
+    ctx.beginPath(); ctx.arc(p[0],p[1],r,0,7); ctx.fill();
+    if(s.mag<1.7) label(s.name,p[0]+r+5,p[1],"rgba(178,178,178,"+(0.75*starVis).toFixed(2)+")");
+  }
+
+  // the moon's path: faint behind it, brighter ahead
+  const past=track.filter(s=>s.t<=now).map(s=>s.v), future=track.filter(s=>s.t>now).map(s=>s.v);
+  past.push(sky.mv); future.unshift(sky.mv);
+  ctx.lineWidth=2; ctx.lineCap="round"; ctx.setLineDash([7,8]);
+  if(seeThrough){ ctx.lineWidth=4; ctx.strokeStyle="rgba(0,0,0,.35)"; polyline(past); polyline(future); ctx.lineWidth=2; }  // dark edge so the line reads on a bright sky
+  if(showDays&&days) drawDays();            // the laps take the place of the side they cover
+  ctx.lineWidth=2; ctx.setLineDash([7,8]);
+  if(!(showDays&&days&&dayRange<0)){ ctx.strokeStyle="rgba(243,231,189,"+(seeThrough?.6:.34)+")"; polyline(past); }
+  if(!(showDays&&days&&dayRange>0)){ ctx.strokeStyle="rgba(243,231,189,"+(seeThrough?1:.82)+")"; polyline(future); }
+  ctx.setLineDash([]);
+  for(const h of track.hours){
+    const p=project(h.v); if(!p||p[0]<-40||p[0]>W+40||p[1]<-20||p[1]>H+20) continue;
+    const a=h.t<now?0.5:0.95;
+    ctx.fillStyle="rgba(243,231,189,"+a+")"; ctx.beginPath(); ctx.arc(p[0],p[1],2.6,0,7); ctx.fill();
+    label(hhmm(h.t)+dayTag(h.t,now),p[0]+8,p[1]-9,"rgba(243,231,189,"+a+")");
+  }
+
+  // ground: translucent so the path below the horizon still shows, dimmed
+  if(hz){
+    const a=hz.p0,g=hz.g,t=hz.t,P=(x,y)=>[cx+x,cy-y];
+    const q=[P(a[0]+t[0]*big,a[1]+t[1]*big),P(a[0]-t[0]*big,a[1]-t[1]*big),P(a[0]-t[0]*big+g[0]*big,a[1]-t[1]*big+g[1]*big),P(a[0]+t[0]*big+g[0]*big,a[1]+t[1]*big+g[1]*big)];
+    const gr=ctx.createLinearGradient(cx+a[0],cy-a[1],cx+a[0]+g[0]*F,cy-(a[1]+g[1]*F)); gr.addColorStop(0,seeThrough?"rgba(10,14,12,.22)":"rgba(16,22,18,.74)"); gr.addColorStop(1,seeThrough?"rgba(5,7,6,.3)":"rgba(5,7,6,.9)");
+    ctx.fillStyle=gr; ctx.beginPath(); ctx.moveTo(q[0][0],q[0][1]); for(let i=1;i<4;i++)ctx.lineTo(q[i][0],q[i][1]); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle="rgba(140,170,140,.55)"; ctx.lineWidth=1.2; ctx.beginPath(); ctx.moveTo(q[0][0],q[0][1]); ctx.lineTo(q[1][0],q[1][1]); ctx.stroke();
+  }else if(n[2]<0){ ctx.fillStyle=seeThrough?"rgba(8,11,9,.25)":"rgba(8,11,9,.86)"; ctx.fillRect(0,0,W,H); }
+
+  // compass points on the horizon
+  ["N","NØ","Ø","SØ","S","SV","V","NV"].forEach((c,i)=>{
+    const p=project(vecOf(i*45,0)); if(!p) return; const main=i%2===0;
+    label(c,p[0],p[1]-(main?14:11),main?"#d5493c":"rgba(213,73,60,.7)",(main?'700 17px':'600 11px')+' "Figtree",sans-serif',"center");
+  });
+  // rise and set marks
+  for(const e of events){ if(Math.abs(e.t-now)>12.2*3600000) continue; const p=project(vecOf(e.az,0)); if(!p) continue;
+    ctx.fillStyle="#f3e7bd"; const d=e.rise?1:-1; ctx.beginPath(); ctx.moveTo(p[0],p[1]-5*d); ctx.lineTo(p[0]+5,p[1]+4*d); ctx.lineTo(p[0]-5,p[1]+4*d); ctx.closePath(); ctx.fill();
+    label((e.rise?"opp ":"ned ")+hhmm(e.t)+dayTag(e.t,now),p[0],p[1]+17,"rgba(243,231,189,.9)",null,"center");
+  }
+
+  drawMoon();
+}
+
+function drawMoon(){
+  const p=project(sky.mv), R=13, below=sky.moon.alt<-0.83;
+  if(p&&p[0]>-R&&p[0]<W+R&&p[1]>-R&&p[1]<H+R){
+    // which way the lit edge faces: toward the sun along the sky
+    const m=sky.mv,s=sky.sv,k=dot(s,m), t=unit([s[0]-k*m[0],s[1]-k*m[1],s[2]-k*m[2]]), p2=project(unit([m[0]+t[0]*0.02,m[1]+t[1]*0.02,m[2]+t[2]*0.02]));
+    const ang=p2?Math.atan2(p2[1]-p[1],p2[0]-p[0]):0, lit=sky.phase.lit;
+    ctx.save(); ctx.globalAlpha=below?0.45:1; ctx.translate(p[0],p[1]);
+    const glow=ctx.createRadialGradient(0,0,R,0,0,R*4.2); glow.addColorStop(0,"rgba(243,231,189,"+(0.10+0.22*lit).toFixed(2)+")"); glow.addColorStop(1,"rgba(243,231,189,0)");
+    ctx.fillStyle=glow; ctx.beginPath(); ctx.arc(0,0,R*4.2,0,7); ctx.fill();
+    ctx.fillStyle="#232a3a"; ctx.beginPath(); ctx.arc(0,0,R,0,7); ctx.fill();
+    ctx.rotate(ang); ctx.fillStyle="#f3e7bd"; ctx.beginPath(); ctx.arc(0,0,R,-Math.PI/2,Math.PI/2);
+    ctx.ellipse(0,0,Math.max(0.01,R*Math.abs(1-2*lit)),R,0,Math.PI/2,-Math.PI/2,lit<0.5); ctx.fill();
+    ctx.restore();
+    label(below?"Månen (under horisonten)":"Månen",p[0]+R+8,p[1]+R+4,"#f3e7bd",'600 12px "Figtree",sans-serif');
+  }else{
+    // off screen: an arrow at the edge shows which way to turn
+    let x=dot(sky.mv,cam.r), y=dot(sky.mv,cam.u); const l=Math.hypot(x,y)||1; x/=l; y/=l;
+    const rad=Math.min(W,H)/2-46, ax=cx+x*rad, ay=cy-y*rad;
+    ctx.save(); ctx.translate(ax,ay); ctx.rotate(Math.atan2(-y,x)); ctx.fillStyle="#f3e7bd"; ctx.beginPath(); ctx.moveTo(14,0); ctx.lineTo(-6,-9); ctx.lineTo(-1,0); ctx.lineTo(-6,9); ctx.closePath(); ctx.fill(); ctx.restore();
+    label(below?"Månen, under horisonten":"Månen",ax-x*22,ay+y*22,"#f3e7bd",'600 12px "Figtree",sans-serif',"center");
+  }
+}
+
+// ---------- deep sky backdrop: the Milky Way band and a field of faint stars ----------
+// The band follows the real galactic plane, so it sits where the Milky Way is in the sky. Its fine texture and the
+// faint unnamed stars are generated, not a star catalogue.
+const GAL=[[-0.0548755604,-0.8734370902,-0.4838350155],[0.4941094279,-0.44482963,0.7469822445],[-0.867666149,-0.1980763734,0.4559837762]];
+function galToEq(l,b){ const cb=cosd(b),g=[cb*cosd(l),cb*sind(l),sind(b)]; return [GAL[0][0]*g[0]+GAL[1][0]*g[1]+GAL[2][0]*g[2],GAL[0][1]*g[0]+GAL[1][1]*g[1]+GAL[2][1]*g[2],GAL[0][2]*g[0]+GAL[1][2]*g[1]+GAL[2][2]*g[2]]; }
+const deep=(()=>{
+  let seed=20261222; const rnd=()=>{seed=(seed*1664525+1013904223)>>>0;return seed/4294967296}, gauss=()=>{let u=0;for(let i=0;i<6;i++)u+=rnd();return (u-3)/0.7071};
+  const fromCentre=l=>Math.min(l,360-l);
+  const glow=l=>0.26+0.5*Math.exp(-Math.pow(fromCentre(l)/55,2))+0.24*Math.exp(-Math.pow((l-75)/14,2))+0.25*Math.exp(-Math.pow((l-287)/14,2));
+  const clouds=[], stars=[];
+  while(clouds.length<620){ const l=rnd()*360; if(rnd()*1.25>glow(l)) continue; const d=fromCentre(l), bulge=Math.exp(-Math.pow(d/22,2));
+    clouds.push({eq:galToEq(l,gauss()*(3.2+6.5*bulge)),rad:2.5+rnd()*4.5+3*bulge,a:(0.02+rnd()*0.028)*(1-0.5*bulge),kind:d<38&&rnd()<0.7?1:0}); }
+  for(let i=0;i<130;i++){ const l=-12+rnd()*100;                    // the dark dust lane (Great Rift) from Sagittarius to Cygnus
+    clouds.push({eq:galToEq(norm360(l),1.2+gauss()*1.6),rad:1.3+rnd()*2.2,a:0.1+rnd()*0.12,kind:2}); }
+  for(let i=0;i<1500;i++){ const inBand=rnd()<0.45, l=rnd()*360, b=inBand?gauss()*11:Math.asin(2*rnd()-1)*R2D;
+    stars.push({eq:galToEq(l,b),r:0.45+rnd()*rnd()*1.1,a:0.18+rnd()*0.5}); }
+  const sprite=rgbc=>{ const c=document.createElement("canvas"); c.width=c.height=64; const x=c.getContext("2d"), g=x.createRadialGradient(32,32,0,32,32,32);
+    g.addColorStop(0,"rgba("+rgbc+",1)"); g.addColorStop(0.45,"rgba("+rgbc+",.42)"); g.addColorStop(1,"rgba("+rgbc+",0)"); x.fillStyle=g; x.fillRect(0,0,64,64); return c; };
+  return {clouds,stars,sprites:[sprite("176,196,240"),sprite("246,226,196"),sprite("2,3,8")]};
+})();
+function deepSkyToHorizon(now){
+  const th=(280.46061837+360.98564736629*(julian(now)-2451545)+place.lon)*D2R, cT=Math.cos(th), sT=Math.sin(th), cP=cosd(place.lat), sP=sind(place.lat);
+  const turn=o=>{ const [x,y,z]=o.eq, m=x*cT+y*sT; o.v=[y*cT-x*sT, z*cP-m*sP, z*sP+m*cP]; };
+  deep.clouds.forEach(turn); deep.stars.forEach(turn);
+}
+function drawDeepSky(){
+  ctx.save();
+  for(const pass of [0,2]){                                         // light first, then the dust on top
+    ctx.globalCompositeOperation=pass===0?"lighter":"source-over";
+    for(const c of deep.clouds){ if((c.kind===2)!==(pass===2)) continue;
+      const z=dot(c.v,cam.f); if(z<0.2) continue; const R=F*c.rad*D2R/z*1.6, x=cx+F*dot(c.v,cam.r)/z, y=cy-F*dot(c.v,cam.u)/z;
+      if(x<-R||x>W+R||y<-R||y>H+R) continue;
+      ctx.globalAlpha=c.a; ctx.drawImage(deep.sprites[c.kind],x-R,y-R,2*R,2*R); }
+  }
+  ctx.globalCompositeOperation="source-over"; ctx.fillStyle="#dfe6ff";
+  for(const s of deep.stars){ const p=project(s.v); if(!p||p[0]<0||p[0]>W||p[1]<0||p[1]>H) continue; ctx.globalAlpha=s.a; ctx.beginPath(); ctx.arc(p[0],p[1],s.r,0,7); ctx.fill(); }
+  ctx.restore();
+}
+
+function frame(){
+  const now=Date.now(); refreshSky(now); updateCamera(); draw(now); requestAnimationFrame(frame);
+}
+
+// ---------- looking around by dragging ----------
+let dragging=null;
+canvas.addEventListener("pointerdown",e=>{dragging={x:e.clientX,y:e.clientY};canvas.setPointerCapture(e.pointerId)});
+canvas.addEventListener("pointermove",e=>{
+  if(!dragging) return; const k=FOV/Math.max(W,H), dx=e.clientX-dragging.x, dy=e.clientY-dragging.y; dragging={x:e.clientX,y:e.clientY};
+  if(sensor.on) sensor.userOff+=dx*k;                       // nudge the compass
+  else { view.az=norm360(view.az-dx*k); view.alt=Math.max(-60,Math.min(89,view.alt+dy*k)); }
+});
+canvas.addEventListener("pointerup",()=>dragging=null); canvas.addEventListener("pointercancel",()=>dragging=null);
+addEventListener("keydown",e=>{ if(sensor.on||document.querySelector("dialog[open]")) return; const s=4;
+  if(e.key==="ArrowLeft")view.az=norm360(view.az-s); else if(e.key==="ArrowRight")view.az=norm360(view.az+s); else if(e.key==="ArrowUp")view.alt=Math.min(89,view.alt+s); else if(e.key==="ArrowDown")view.alt=Math.max(-60,view.alt-s); });
+function lookAtMoon(){ const m=moonAt(Date.now(),place.lat,place.lon); view.az=m.az; view.alt=Math.max(18,Math.min(70,m.alt)); }
+
+// ---------- next days ----------
+const rangeIn=$("range");
+function setRange(k){
+  dayRange=Math.max(-14,Math.min(14,Math.round(+k)||0)); showDays=dayRange!==0; rangeIn.value=dayRange; store.set("manesti.range",dayRange);
+  const n=Math.abs(dayRange); $("range-text").textContent=n===0?"Bare i dag":n+(n===1?" dag ":" dager ")+(dayRange>0?"fram i tid":"tilbake i tid");
+  $("lg-days").hidden=$("lg-same").hidden=!showDays; pathStamp=0;
+}
+rangeIn.addEventListener("input",()=>setRange(rangeIn.value));
+setRange(store.get("manesti.range")||0);
+
+// ---------- phone sensors ----------
+const followBtn=$("follow"), hint=$("hint");
+let perms=null, motionState=null;
+function screenAngle(){ return (screen.orientation&&typeof screen.orientation.angle==="number")?screen.orientation.angle:(typeof window.orientation==="number"?window.orientation:0); }
+function onOrient(e){
+  if(!sensor.on||e.alpha==null||e.beta==null||e.gamma==null) return;
+  if(e.type==="deviceorientationabsolute") sensor.hasAbsEvent=true; else if(sensor.hasAbsEvent) return;
+  let alpha=e.alpha;
+  if(typeof e.webkitCompassHeading==="number"&&e.webkitCompassHeading>=0){
+    // iOS: alpha drifts from an arbitrary start. Tie it to the compass while the phone is held fairly flat.
+    if(sensor.iosOff==null||(Math.abs(e.beta)<55&&Math.abs(e.gamma)<55)){ const want=norm360(360-e.webkitCompassHeading-e.alpha); sensor.iosOff=sensor.iosOff==null?want:norm360(sensor.iosOff+(((want-sensor.iosOff+540)%360)-180)*0.1); }
+    alpha+=sensor.iosOff; sensor.absolute=true;
+  }else sensor.absolute=e.type==="deviceorientationabsolute"||e.absolute===true;
+  sensor.target=sensorBasis(alpha+sensor.userOff,e.beta,e.gamma,screenAngle());
+  if(!sensor.got){ sensor.got=true; Object.assign(cam,sensor.target); setFollowing(true); }
+}
+function setFollowing(on){
+  followBtn.setAttribute("aria-pressed",on?"true":"false"); followBtn.textContent=on?"Følger mobilen":"Følg mobilen";
+  hint.textContent=on?(sensor.absolute?"Pek mobilen mot himmelen. Er kompasset litt feil? Dra sidelengs for å justere.":"Denne nettleseren gir ikke kompass. Dra sidelengs til N ligger i nord."):"Dra for å se deg rundt";
+}
+function stopSensors(msg){
+  sensor.on=false; sensor.got=false; sensor.target=null; removeEventListener("deviceorientationabsolute",onOrient); removeEventListener("deviceorientation",onOrient);
+  const d=cam.f; view.az=norm360(Math.atan2(d[0],d[1])*R2D); view.alt=Math.max(-60,Math.min(89,Math.asin(Math.max(-1,Math.min(1,d[2])))*R2D));
+  setFollowing(false); if(msg) hint.textContent=msg;
+}
+const NO_SENSOR="Det kommer ingen bevegelsesdata i denne visningen. Åpne lenken i mobilens nettleser (Chrome eller Safari) i stedet for Claude-appen. Du kan fortsatt dra for å se deg rundt.";
+function listen(){
+  sensor.on=true; sensor.got=false; sensor.hasAbsEvent=false; sensor.iosOff=null;
+  addEventListener("deviceorientationabsolute",onOrient); addEventListener("deviceorientation",onOrient);
+  hint.textContent="Starter sensorene …";
+  setTimeout(()=>{ if(sensor.on&&!sensor.got){ store.set("manesti.follow",false); stopSensors(NO_SENSOR); } },1800);
+  try{ navigator.wakeLock&&navigator.wakeLock.request("screen").catch(()=>{}) }catch{}
+}
+async function startSensors(){
+  store.set("manesti.follow",true);
+  if(perms&&perms.request&&motionState!=="granted"){   // asks once; allowing reloads the page and we carry on from there
+    try{ await perms.request(["motion"]); motionState=await perms.state("motion"); }catch{}
+    if(motionState==="unavailable"||motionState==="denied"){ store.set("manesti.follow",false); hint.textContent=NO_SENSOR; return; }
+  }
+  const DOE=window.DeviceOrientationEvent;
+  if(DOE&&typeof DOE.requestPermission==="function"){
+    try{ if(await DOE.requestPermission()!=="granted"){ store.set("manesti.follow",false); hint.textContent="Tilgang til bevegelsessensorene ble avslått. Tillat det i nettleseren for å følge mobilen."; return; } }
+    catch{ store.set("manesti.follow",false); hint.textContent=NO_SENSOR; return; }
+  }
+  listen();
+}
+followBtn.addEventListener("click",()=>{ if(sensor.on){ store.set("manesti.follow",false); stopSensors(); } else startSensors(); });
+(async()=>{
+  try{ perms=window.claude&&window.claude.use?await window.claude.use("permissions"):null; if(perms&&perms.state) motionState=await perms.state("motion"); }catch{}
+  if(motionState==="unavailable"){ followBtn.hidden=true; hint.textContent="Dra for å se deg rundt. For å følge mobilens bevegelser, åpne lenken i mobilens nettleser."; return; }
+  const DOE=window.DeviceOrientationEvent;
+  if(store.get("manesti.follow")&&motionState==="granted"&&!(DOE&&typeof DOE.requestPermission==="function")) listen();  // resume after the permission reload
+})();
+
+// ---------- see-through: the phone's camera as the background ----------
+const video=$("cam"), throughBtn=$("through"); let camStream=null;
+const NO_CAM="Kameraet er ikke tilgjengelig i denne visningen. Åpne lenken i mobilens nettleser og gi tilgang til kameraet.";
+function stopCamera(){ if(camStream) camStream.getTracks().forEach(t=>t.stop()); camStream=null; video.srcObject=null; video.hidden=true; seeThrough=false; FOV=85; resize(); throughBtn.setAttribute("aria-pressed","false"); }
+async function startCamera(quiet){
+  store.set("manesti.cam",true);                       // allowing may reload the page; we pick up from there
+  try{
+    camStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"}},audio:false});
+    video.srcObject=camStream; video.hidden=false; await video.play().catch(()=>{});
+    seeThrough=true; FOV=67; resize();                 // roughly a phone main camera's field of view
+    throughBtn.setAttribute("aria-pressed","true");
+  }catch(err){ stopCamera(); if(!quiet){ store.set("manesti.cam",false); hint.textContent=NO_CAM; } }
+}
+throughBtn.addEventListener("click",()=>{ if(seeThrough){ store.set("manesti.cam",false); stopCamera(); } else startCamera(false); });
+if(!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia)) throughBtn.hidden=true;
+(async()=>{
+  let st=null; try{ const p=window.claude&&window.claude.use?await window.claude.use("permissions"):null; if(p&&p.state) st=await p.state("camera"); }catch{}
+  if(st==="unavailable"){ throughBtn.hidden=true; return; }
+  if(store.get("manesti.cam")&&st==="granted") startCamera(true);
+})();
+addEventListener("pagehide",()=>{ if(camStream) camStream.getTracks().forEach(t=>t.stop()); });
+
+// ---------- location ----------
+const dlg=$("loc"), citySel=$("loc-city"), latIn=$("loc-lat"), lonIn=$("loc-lon");
+PLACES.forEach(([name],i)=>{const o=document.createElement("option");o.value=i;o.textContent=name;citySel.appendChild(o)});
+{const o=document.createElement("option");o.value="custom";o.textContent="Annet (skriv inn koordinater)";citySel.appendChild(o)}
+function setPlace(p){ place=p; store.set("manesti.place",p); sky=null; track=[]; refreshSky(Date.now()); if(!sensor.on) lookAtMoon(); }
+$("place").addEventListener("click",()=>{
+  const i=PLACES.findIndex(p=>p[0]===place.name); citySel.value=i>=0?i:"custom"; latIn.value=place.lat; lonIn.value=place.lon; $("loc-err").textContent="";
+  if(dlg.showModal) dlg.showModal(); else dlg.setAttribute("open","");
+});
+citySel.addEventListener("change",()=>{ const p=PLACES[citySel.value]; if(p){latIn.value=p[1];lonIn.value=p[2]} });
+[latIn,lonIn].forEach(el=>el.addEventListener("input",()=>{ const p=PLACES[citySel.value]; if(p&&(+latIn.value!==p[1]||+lonIn.value!==p[2])) citySel.value="custom"; }));
+// GPS position, where the browser offers it
+const gpsBtn=$("loc-gps"); if(inClaude||!navigator.geolocation) gpsBtn.hidden=true;
+function useGPS(quiet){
+  if(!quiet) $("loc-err").textContent="Henter posisjon …";
+  navigator.geolocation.getCurrentPosition(pos=>{
+    const lat=+pos.coords.latitude.toFixed(3), lon=+pos.coords.longitude.toFixed(3);
+    if(!quiet||!place.gps||Math.abs(lat-place.lat)>0.02||Math.abs(lon-place.lon)>0.02) setPlace({name:"Min posisjon",lat,lon,gps:true});
+    if(!quiet&&dlg.open) dlg.close();
+  },err=>{ if(!quiet) $("loc-err").textContent=err.code===1?"Nettleseren fikk ikke tilgang til posisjonen. Tillat det, eller velg et sted.":"Fant ikke posisjonen. Prøv igjen, eller velg et sted."; },
+  {enableHighAccuracy:false,timeout:15000,maximumAge:600000});
+}
+gpsBtn.addEventListener("click",()=>useGPS(false));
+$("loc-cancel").addEventListener("click",()=>dlg.close());
+$("loc-form").addEventListener("submit",e=>{
+  e.preventDefault(); const lat=parseFloat(String(latIn.value).replace(",",".")), lon=parseFloat(String(lonIn.value).replace(",","."));
+  if(!(lat>=-90&&lat<=90)||!(lon>=-180&&lon<=180)){ $("loc-err").textContent="Breddegrad må være mellom -90 og 90, lengdegrad mellom -180 og 180."; return; }
+  const p=PLACES[citySel.value]; setPlace({name:p?p[0]:"Egendefinert sted",lat,lon}); dlg.close();
+});
+
+// ---------- start ----------
+function start(saved){
+  if(saved&&saved.place) place=saved.place;
+  resize(); addEventListener("resize",resize); refreshSky(Date.now()); lookAtMoon(); requestAnimationFrame(frame);
+  if(!inClaude&&navigator.geolocation&&(firstVisit||place.gps)) useGPS(true);   // asks once on the first visit, then keeps the position fresh
+  if(!inClaude&&"serviceWorker" in navigator&&location.protocol==="https:") navigator.serviceWorker.register("sw.js").catch(()=>{});  // offline use once installed
+}
+if(typeof window!=="undefined"){
+  const hot=window.claude&&window.claude.hot;
+  if(hot&&hot.snapshot) hot.snapshot(()=>({place}));
+  if(hot&&hot.ready) hot.ready(start); else start(hot&&hot.data||{});
+}
+</script>
+</body>
+</html>
